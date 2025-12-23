@@ -1,0 +1,764 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Voxel Data Center - Day/Night Cycle</title>
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            background-color: #0f172a;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+        }
+
+        #canvas-container {
+            width: 100vw;
+            height: 100vh;
+            display: block;
+        }
+
+        #ui-layer {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            color: rgba(255, 255, 255, 0.9);
+            pointer-events: none;
+            text-shadow: 0 2px 4px rgba(0,0,0,0.8);
+            z-index: 10;
+        }
+
+        h1 {
+            margin: 0;
+            font-size: 1.8rem;
+            letter-spacing: 4px;
+            font-weight: 700;
+            color: #fff;
+            text-transform: uppercase;
+        }
+
+        p {
+            margin: 5px 0 0 0;
+            font-size: 0.9rem;
+            opacity: 0.7;
+        }
+
+        #controls {
+            position: absolute;
+            bottom: 30px;
+            left: 50%;
+            transform: translateX(-50%);
+            display: flex;
+            gap: 10px;
+            align-items: center;
+            background: rgba(255, 255, 255, 0.1);
+            backdrop-filter: blur(8px);
+            padding: 8px 20px;
+            border-radius: 4px;
+            border: 1px solid rgba(255, 255, 255, 0.2);
+            pointer-events: auto;
+            z-index: 10;
+        }
+
+        .btn {
+            background: transparent;
+            border: 1px solid rgba(255, 255, 255, 0.2);
+            color: #fff;
+            padding: 8px 16px;
+            border-radius: 4px;
+            cursor: pointer;
+            font-size: 0.8rem;
+            font-weight: 600;
+            transition: all 0.2s;
+            text-transform: uppercase;
+        }
+
+        .btn:hover {
+            background: rgba(255, 255, 255, 0.2);
+        }
+
+        .btn.active {
+            background: #fff;
+            color: #0f172a;
+        }
+
+        #time-display {
+            font-size: 1.2rem;
+            font-weight: 600;
+            min-width: 60px;
+            text-align: center;
+            color: #fff;
+        }
+
+        #time-slider {
+            width: 120px;
+            cursor: pointer;
+            accent-color: #fff;
+        }
+
+        .divider {
+            width: 1px;
+            height: 24px;
+            background: rgba(255, 255, 255, 0.2);
+            margin: 0 5px;
+        }
+
+        #loader {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            color: #fff;
+            font-size: 1.2rem;
+            font-weight: 300;
+            letter-spacing: 4px;
+            z-index: 100;
+            transition: opacity 0.5s;
+        }
+    </style>
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+                "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+            }
+        }
+    </script>
+</head>
+<body>
+
+    <div id="ui-layer">
+        <h1>Data Center</h1>
+        <p>Day/Night Cycle</p>
+    </div>
+
+    <div id="loader">LOADING SCENE...</div>
+
+    <div id="controls">
+        <span id="time-display">12:00</span>
+        <input type="range" id="time-slider" min="0" max="24" step="0.05" value="12">
+        <div class="divider"></div>
+        <button class="btn" id="btn-pause">Pause</button>
+        <button class="btn active" id="btn-rotate">Auto Rotate</button>
+    </div>
+
+    <div id="canvas-container"></div>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+        // --- Configuration ---
+        const CONFIG = {
+            voxelSize: 1,
+            shadowSize: 2048,
+            bgColor: 0x0f172a,
+        };
+
+        // --- DATA CENTER PALETTE ---
+        const PALETTE = {
+            // Structure
+            CONCRETE: 0x4a5568,
+            CONCRETE_DARK: 0x2d3748,
+            FLOOR_TILE: 0x718096,
+            FLOOR_TILE_ALT: 0x5a6a7a,
+
+            // Server Racks
+            RACK_FRAME: 0x1a202c,
+            RACK_SIDE: 0x2d3748,
+            SERVER_FACE: 0x1a1a2e,
+            SERVER_BEZEL: 0x0f0f1a,
+
+            // Lights & Indicators
+            LED_GREEN: 0x22c55e,
+            LED_BLUE: 0x3b82f6,
+            LED_AMBER: 0xf59e0b,
+            LED_RED: 0xef4444,
+
+            // Infrastructure
+            CABLE_TRAY: 0x374151,
+            PIPE_SILVER: 0x9ca3af,
+            COOLING_UNIT: 0x60a5fa,
+            VENT: 0x1f2937,
+
+            // Building
+            WALL: 0x374151,
+            ROOF: 0x1f2937,
+            GLASS: 0x60a5fa,
+            DOOR: 0x4b5563,
+
+            // Ground
+            ASPHALT: 0x374151,
+            GRASS: 0x166534,
+            MARKING: 0xfbbf24
+        };
+
+        // --- Day/Night Cycle State ---
+        let timeOfDay = 0.5;
+        const cycleSpeed = 1 / 7200;
+        let isPaused = false;
+        let manualControl = false;
+        const clock = new THREE.Clock();
+
+        // --- Blinking lights state ---
+        const blinkingLights = [];
+        let blinkTime = 0;
+
+        // --- Sky Color Keyframes ---
+        const SKY_KEYFRAMES = [
+            { time: 0.0,  color: new THREE.Color(0x0a0a1a) },
+            { time: 0.22, color: new THREE.Color(0x1a1025) },
+            { time: 0.28, color: new THREE.Color(0xf97316) },
+            { time: 0.35, color: new THREE.Color(0x7dd3fc) },
+            { time: 0.5,  color: new THREE.Color(0x38bdf8) },
+            { time: 0.65, color: new THREE.Color(0x60a5fa) },
+            { time: 0.72, color: new THREE.Color(0xea580c) },
+            { time: 0.78, color: new THREE.Color(0x581c87) },
+            { time: 0.85, color: new THREE.Color(0x0f172a) },
+            { time: 1.0,  color: new THREE.Color(0x0a0a1a) },
+        ];
+
+        // --- Interpolation Helpers ---
+        function lerp(a, b, t) {
+            return a + (b - a) * t;
+        }
+
+        function interpolateColor(time, keyframes) {
+            let prev = keyframes[0];
+            let next = keyframes[1];
+            for (let i = 0; i < keyframes.length - 1; i++) {
+                if (time >= keyframes[i].time && time <= keyframes[i + 1].time) {
+                    prev = keyframes[i];
+                    next = keyframes[i + 1];
+                    break;
+                }
+            }
+            const t = (time - prev.time) / (next.time - prev.time);
+            const result = new THREE.Color();
+            result.lerpColors(prev.color, next.color, t);
+            return result;
+        }
+
+        function getDayAmount(time) {
+            if (time >= 0.3 && time <= 0.7) return 1;
+            else if (time < 0.3) return Math.max(0, (time - 0.2) / 0.1);
+            else return Math.max(0, 1 - (time - 0.7) / 0.1);
+        }
+
+        function getNightAmount(time) {
+            if (time <= 0.2 || time >= 0.8) return 1;
+            else if (time < 0.3) return 1 - (time - 0.2) / 0.1;
+            else if (time > 0.7) return (time - 0.7) / 0.1;
+            return 0;
+        }
+
+        // --- Scene Setup ---
+        const container = document.getElementById('canvas-container');
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(CONFIG.bgColor);
+
+        const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 300);
+        camera.position.set(50, 35, 50);
+
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+        renderer.shadowMap.enabled = true;
+        renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+        renderer.toneMapping = THREE.ACESFilmicToneMapping;
+        renderer.toneMappingExposure = 1.1;
+        container.appendChild(renderer.domElement);
+
+        const controls = new OrbitControls(camera, renderer.domElement);
+        controls.enableDamping = true;
+        controls.autoRotate = true;
+        controls.autoRotateSpeed = 0.5;
+        controls.maxPolarAngle = Math.PI / 2 - 0.02;
+        controls.target.set(0, 8, 0);
+
+        // --- LIGHTING ---
+        const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
+        scene.add(ambientLight);
+
+        const dirLight = new THREE.DirectionalLight(0xffffff, 1.5);
+        dirLight.position.set(-50, 80, 30);
+        dirLight.castShadow = true;
+        dirLight.shadow.mapSize.width = CONFIG.shadowSize;
+        dirLight.shadow.mapSize.height = CONFIG.shadowSize;
+        dirLight.shadow.bias = -0.0001;
+        dirLight.shadow.camera.near = 0.5;
+        dirLight.shadow.camera.far = 200;
+        dirLight.shadow.camera.left = -60;
+        dirLight.shadow.camera.right = 60;
+        dirLight.shadow.camera.top = 60;
+        dirLight.shadow.camera.bottom = -60;
+        scene.add(dirLight);
+
+        const fillLight = new THREE.DirectionalLight(0xbad4ff, 0.5);
+        fillLight.position.set(50, 20, -50);
+        scene.add(fillLight);
+
+        // --- Interior lights array ---
+        const interiorLights = [];
+
+        // --- Stars ---
+        let stars;
+        function createStars() {
+            const geometry = new THREE.BufferGeometry();
+            const count = 500;
+            const positions = new Float32Array(count * 3);
+
+            for (let i = 0; i < count; i++) {
+                const theta = Math.random() * Math.PI * 2;
+                const phi = Math.acos(2 * Math.random() - 1);
+                const r = 140 + Math.random() * 20;
+                positions[i * 3] = r * Math.sin(phi) * Math.cos(theta);
+                positions[i * 3 + 1] = Math.abs(r * Math.cos(phi)) + 20;
+                positions[i * 3 + 2] = r * Math.sin(phi) * Math.sin(theta);
+            }
+
+            geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+            const material = new THREE.PointsMaterial({
+                color: 0xffffff,
+                size: 0.8,
+                transparent: true,
+                opacity: 0,
+                sizeAttenuation: true
+            });
+
+            stars = new THREE.Points(geometry, material);
+            scene.add(stars);
+        }
+
+        const voxelData = {};
+
+        function addVoxel(x, y, z, colorHex) {
+            if (!voxelData[colorHex]) voxelData[colorHex] = [];
+            voxelData[colorHex].push(x, y, z);
+        }
+
+        function buildWorld() {
+            // 1. Ground - Asphalt parking lot with markings
+            const mapSize = 60;
+            for (let x = -mapSize; x <= mapSize; x++) {
+                for (let z = -mapSize; z <= mapSize; z++) {
+                    const y = -1;
+
+                    // Parking lot around building
+                    if (Math.abs(x) < 35 && Math.abs(z) < 35) {
+                        addVoxel(x, y, z, PALETTE.ASPHALT);
+
+                        // Parking lines
+                        if (Math.abs(x) > 28 && Math.abs(z) % 4 === 0 && Math.abs(z) < 30) {
+                            addVoxel(x, y, z, PALETTE.MARKING);
+                        }
+                    } else {
+                        // Grass around perimeter
+                        addVoxel(x, y, z, PALETTE.GRASS);
+                    }
+                }
+            }
+
+            // 2. Building Foundation
+            const buildingWidth = 25;
+            const buildingDepth = 20;
+
+            for (let x = -buildingWidth; x <= buildingWidth; x++) {
+                for (let z = -buildingDepth; z <= buildingDepth; z++) {
+                    // Raised floor base
+                    addVoxel(x, 0, z, PALETTE.CONCRETE_DARK);
+
+                    // Floor tiles (raised floor pattern)
+                    if ((x + z) % 2 === 0) {
+                        addVoxel(x, 1, z, PALETTE.FLOOR_TILE);
+                    } else {
+                        addVoxel(x, 1, z, PALETTE.FLOOR_TILE_ALT);
+                    }
+                }
+            }
+
+            // 3. Building Walls
+            const wallHeight = 12;
+            for (let y = 2; y < wallHeight; y++) {
+                for (let x = -buildingWidth; x <= buildingWidth; x++) {
+                    // Front and back walls
+                    for (const z of [-buildingDepth, buildingDepth]) {
+                        const isWindow = y > 3 && y < wallHeight - 2 && Math.abs(x) % 6 < 3 && Math.abs(x) < buildingWidth - 2;
+                        if (isWindow) {
+                            addVoxel(x, y, z, PALETTE.GLASS);
+                        } else {
+                            addVoxel(x, y, z, PALETTE.WALL);
+                        }
+                    }
+                }
+
+                for (let z = -buildingDepth; z <= buildingDepth; z++) {
+                    // Side walls
+                    for (const x of [-buildingWidth, buildingWidth]) {
+                        const isVent = y > 4 && y < wallHeight - 2 && Math.abs(z) % 8 < 2;
+                        if (isVent) {
+                            addVoxel(x, y, z, PALETTE.VENT);
+                        } else {
+                            addVoxel(x, y, z, PALETTE.WALL);
+                        }
+                    }
+                }
+            }
+
+            // 4. Roof
+            for (let x = -buildingWidth - 1; x <= buildingWidth + 1; x++) {
+                for (let z = -buildingDepth - 1; z <= buildingDepth + 1; z++) {
+                    addVoxel(x, wallHeight, z, PALETTE.ROOF);
+
+                    // Rooftop equipment
+                    if (Math.abs(x) < buildingWidth - 3 && Math.abs(z) < buildingDepth - 3) {
+                        if ((x + 5) % 10 < 3 && (z + 5) % 10 < 3) {
+                            addVoxel(x, wallHeight + 1, z, PALETTE.COOLING_UNIT);
+                            addVoxel(x, wallHeight + 2, z, PALETTE.VENT);
+                        }
+                    }
+                }
+            }
+
+            // 5. Server Racks - Multiple rows
+            generateServerRoom();
+
+            // 6. Cooling Units on sides
+            generateCoolingUnits();
+
+            // 7. Cable Trays overhead
+            generateCableTrays();
+
+            // 8. Entrance
+            generateEntrance();
+
+            // 9. Exterior details
+            generateExteriorDetails();
+
+            createStars();
+            buildMeshes();
+            document.getElementById('loader').style.opacity = 0;
+        }
+
+        function generateServerRoom() {
+            const rackRows = 4;
+            const racksPerRow = 8;
+            const rackHeight = 8;
+            const rackWidth = 2;
+            const rackDepth = 3;
+            const aisleWidth = 3;
+
+            for (let row = 0; row < rackRows; row++) {
+                const rowZ = -12 + row * (rackDepth + aisleWidth);
+
+                for (let rack = 0; rack < racksPerRow; rack++) {
+                    const rackX = -18 + rack * (rackWidth + 1);
+
+                    // Rack frame
+                    for (let y = 2; y < 2 + rackHeight; y++) {
+                        for (let dx = 0; dx < rackWidth; dx++) {
+                            for (let dz = 0; dz < rackDepth; dz++) {
+                                const x = rackX + dx;
+                                const z = rowZ + dz;
+
+                                // Frame edges
+                                if (dx === 0 || dx === rackWidth - 1 || dz === 0 || dz === rackDepth - 1) {
+                                    if (y === 2 || y === 2 + rackHeight - 1) {
+                                        addVoxel(x, y, z, PALETTE.RACK_FRAME);
+                                    } else if (dx === 0 || dx === rackWidth - 1) {
+                                        addVoxel(x, y, z, PALETTE.RACK_SIDE);
+                                    }
+                                }
+
+                                // Server faces (front)
+                                if (dz === 0 && dx > 0 && dx < rackWidth - 1) {
+                                    if (y > 2 && y < 2 + rackHeight - 1) {
+                                        addVoxel(x, y, z, PALETTE.SERVER_FACE);
+
+                                        // LED indicators
+                                        if (Math.random() > 0.3) {
+                                            const ledColors = [PALETTE.LED_GREEN, PALETTE.LED_BLUE, PALETTE.LED_AMBER];
+                                            const ledColor = ledColors[Math.floor(Math.random() * ledColors.length)];
+                                            blinkingLights.push({
+                                                x: x, y: y, z: z - 0.5,
+                                                color: ledColor,
+                                                phase: Math.random() * Math.PI * 2,
+                                                speed: 0.5 + Math.random() * 2
+                                            });
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        function generateCoolingUnits() {
+            const unitPositions = [
+                { x: -22, z: 0 },
+                { x: 22, z: 0 },
+                { x: -22, z: -10 },
+                { x: 22, z: -10 },
+                { x: -22, z: 10 },
+                { x: 22, z: 10 }
+            ];
+
+            unitPositions.forEach(pos => {
+                // Cooling unit body
+                for (let y = 2; y < 9; y++) {
+                    for (let dx = -1; dx <= 1; dx++) {
+                        for (let dz = -1; dz <= 1; dz++) {
+                            addVoxel(pos.x + dx, y, pos.z + dz, PALETTE.COOLING_UNIT);
+                        }
+                    }
+                }
+
+                // Vent on top
+                addVoxel(pos.x, 9, pos.z, PALETTE.VENT);
+
+                // Pipes
+                for (let y = 2; y < 7; y++) {
+                    addVoxel(pos.x + (pos.x > 0 ? -2 : 2), y, pos.z, PALETTE.PIPE_SILVER);
+                }
+
+                // Add blue glow light
+                const light = new THREE.PointLight(0x60a5fa, 0.5, 15);
+                light.position.set(pos.x, 5, pos.z);
+                scene.add(light);
+                interiorLights.push(light);
+            });
+        }
+
+        function generateCableTrays() {
+            // Overhead cable trays running along server rows
+            for (let x = -20; x <= 20; x++) {
+                addVoxel(x, 10, -5, PALETTE.CABLE_TRAY);
+                addVoxel(x, 10, 5, PALETTE.CABLE_TRAY);
+                addVoxel(x, 10, -12, PALETTE.CABLE_TRAY);
+                addVoxel(x, 10, 12, PALETTE.CABLE_TRAY);
+            }
+
+            // Cross connections
+            for (let z = -15; z <= 15; z++) {
+                if (z % 10 === 0) {
+                    for (let x = -20; x <= 20; x++) {
+                        addVoxel(x, 10, z, PALETTE.CABLE_TRAY);
+                    }
+                }
+            }
+        }
+
+        function generateEntrance() {
+            // Main entrance door
+            for (let y = 2; y < 6; y++) {
+                for (let x = -2; x <= 2; x++) {
+                    addVoxel(x, y, -20, PALETTE.DOOR);
+                }
+            }
+
+            // Entrance canopy
+            for (let x = -4; x <= 4; x++) {
+                for (let z = -23; z <= -20; z++) {
+                    addVoxel(x, 6, z, PALETTE.CONCRETE);
+                }
+            }
+
+            // Pillars
+            for (let y = 0; y < 6; y++) {
+                addVoxel(-4, y, -23, PALETTE.CONCRETE);
+                addVoxel(4, y, -23, PALETTE.CONCRETE);
+            }
+
+            // Entrance light
+            const entranceLight = new THREE.PointLight(0xffffff, 1, 20);
+            entranceLight.position.set(0, 5, -22);
+            scene.add(entranceLight);
+            interiorLights.push(entranceLight);
+        }
+
+        function generateExteriorDetails() {
+            // Security fence posts
+            for (let i = 0; i < 8; i++) {
+                const angle = (i / 8) * Math.PI * 2;
+                const radius = 32;
+                const x = Math.round(Math.cos(angle) * radius);
+                const z = Math.round(Math.sin(angle) * radius);
+
+                for (let y = 0; y < 4; y++) {
+                    addVoxel(x, y, z, PALETTE.PIPE_SILVER);
+                }
+
+                // Security light on post
+                if (i % 2 === 0) {
+                    addVoxel(x, 4, z, PALETTE.LED_AMBER);
+                    const secLight = new THREE.PointLight(0xf59e0b, 0.8, 25);
+                    secLight.position.set(x, 4, z);
+                    scene.add(secLight);
+                    interiorLights.push(secLight);
+                }
+            }
+
+            // Generator/backup power unit
+            for (let x = 26; x <= 30; x++) {
+                for (let z = -5; z <= 5; z++) {
+                    for (let y = 0; y < 4; y++) {
+                        addVoxel(x, y, z, PALETTE.CONCRETE_DARK);
+                    }
+                }
+            }
+
+            // Exhaust stack
+            for (let y = 0; y < 8; y++) {
+                addVoxel(28, y, 0, PALETTE.PIPE_SILVER);
+            }
+        }
+
+        function buildMeshes() {
+            const geometry = new THREE.BoxGeometry(1, 1, 1);
+
+            for (const [color, positions] of Object.entries(voxelData)) {
+                const colInt = parseInt(color);
+                const material = new THREE.MeshStandardMaterial({
+                    color: colInt,
+                    roughness: 0.7,
+                    metalness: 0.2
+                });
+
+                // LED materials - emissive
+                if ([PALETTE.LED_GREEN, PALETTE.LED_BLUE, PALETTE.LED_AMBER, PALETTE.LED_RED].includes(colInt)) {
+                    material.emissive = new THREE.Color(colInt);
+                    material.emissiveIntensity = 0.8;
+                }
+
+                // Glass material
+                if (colInt === PALETTE.GLASS) {
+                    material.transparent = true;
+                    material.opacity = 0.4;
+                    material.roughness = 0.1;
+                    material.metalness = 0.9;
+                }
+
+                // Metal materials
+                if ([PALETTE.PIPE_SILVER, PALETTE.RACK_FRAME].includes(colInt)) {
+                    material.metalness = 0.8;
+                    material.roughness = 0.3;
+                }
+
+                const mesh = new THREE.InstancedMesh(geometry, material, positions.length / 3);
+                mesh.castShadow = true;
+                mesh.receiveShadow = true;
+
+                const dummy = new THREE.Object3D();
+                for (let i = 0; i < positions.length; i += 3) {
+                    dummy.position.set(positions[i], positions[i+1], positions[i+2]);
+                    dummy.updateMatrix();
+                    mesh.setMatrixAt(i/3, dummy.matrix);
+                }
+                scene.add(mesh);
+            }
+
+            // Create LED point lights for blinking effect
+            blinkingLights.forEach(led => {
+                const light = new THREE.PointLight(led.color, 0.3, 3);
+                light.position.set(led.x, led.y, led.z);
+                scene.add(light);
+                led.light = light;
+            });
+        }
+
+        // --- Day/Night Update ---
+        function updateDayNight(delta) {
+            if (!isPaused && !manualControl) {
+                timeOfDay = (timeOfDay + cycleSpeed * delta * 60) % 1.0;
+                document.getElementById('time-slider').value = timeOfDay * 24;
+            }
+
+            const hours = Math.floor(timeOfDay * 24);
+            const minutes = Math.floor((timeOfDay * 24 - hours) * 60);
+            document.getElementById('time-display').textContent =
+                `${hours.toString().padStart(2, '0')}:${minutes.toString().padStart(2, '0')}`;
+
+            scene.background.copy(interpolateColor(timeOfDay, SKY_KEYFRAMES));
+
+            const dayAmount = getDayAmount(timeOfDay);
+            const nightAmount = getNightAmount(timeOfDay);
+
+            const sunAngle = (timeOfDay - 0.25) * Math.PI;
+            const sunY = Math.sin(sunAngle) * 80;
+            const sunX = Math.cos(sunAngle) * 50;
+            dirLight.position.set(sunX, Math.max(10, sunY + 20), 30);
+
+            ambientLight.intensity = lerp(0.15, 0.6, dayAmount);
+            ambientLight.color.setHex(dayAmount > 0.5 ? 0xffffff : 0x4466aa);
+
+            dirLight.intensity = lerp(0.2, 1.5, dayAmount);
+            dirLight.color.setHex(dayAmount > 0.3 ? 0xffffff : 0x8899bb);
+
+            fillLight.intensity = lerp(0.05, 0.5, dayAmount);
+
+            // Interior/security lights brighter at night
+            const interiorIntensity = lerp(1.5, 0.3, dayAmount);
+            interiorLights.forEach(l => l.intensity = interiorIntensity);
+
+            // Blinking server LEDs
+            blinkTime += delta;
+            blinkingLights.forEach(led => {
+                if (led.light) {
+                    const blink = Math.sin(blinkTime * led.speed + led.phase);
+                    led.light.intensity = 0.2 + (blink > 0.7 ? 0.5 : 0);
+                }
+            });
+
+            if (stars) {
+                stars.material.opacity = nightAmount;
+                stars.rotation.y += delta * 0.01;
+            }
+
+            renderer.toneMappingExposure = lerp(0.8, 1.2, dayAmount);
+        }
+
+        // --- UI Event Listeners ---
+        document.getElementById('btn-rotate').addEventListener('click', (e) => {
+            controls.autoRotate = !controls.autoRotate;
+            e.target.classList.toggle('active');
+        });
+
+        document.getElementById('btn-pause').addEventListener('click', (e) => {
+            isPaused = !isPaused;
+            e.target.classList.toggle('active');
+            e.target.textContent = isPaused ? 'Play' : 'Pause';
+        });
+
+        const timeSlider = document.getElementById('time-slider');
+        timeSlider.addEventListener('input', (e) => {
+            manualControl = true;
+            timeOfDay = parseFloat(e.target.value) / 24;
+        });
+
+        timeSlider.addEventListener('change', () => {
+            manualControl = false;
+        });
+
+        // --- Animation Loop ---
+        function animate() {
+            requestAnimationFrame(animate);
+            const delta = clock.getDelta();
+
+            updateDayNight(delta);
+            controls.update();
+            renderer.render(scene, camera);
+        }
+
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        buildWorld();
+        animate();
+    </script>
+</body>
+</html>
